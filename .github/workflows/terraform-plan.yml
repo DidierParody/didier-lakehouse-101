@@ -34,11 +34,11 @@ jobs:
 
       - run: terraform fmt -check -recursive
       - run: terraform init -input=false -backend-config=environments/$ENV/backend.hcl
-      - run: terraform validate
-      # Fail the PR early if a job or lambda doesn't package
+      # Before validate: it already hashes the Lambda zips (filebase64sha256), so they must exist
       - name: Package Glue jobs and Lambdas
         working-directory: .
         run: bash scripts/package.sh
+      - run: terraform validate
       # PRs get no environment secrets, so read the Neon secret Terraform already stored. Masked: public logs
       - name: Neon JDBC URL from Secrets Manager
         run: |
