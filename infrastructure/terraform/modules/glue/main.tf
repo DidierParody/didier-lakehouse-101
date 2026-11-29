@@ -10,6 +10,7 @@ locals {
       "--neon_connection"  = var.neon_connection
       "--lakehouse_bucket" = var.lakehouse_bucket
       "--schema"           = "retail"
+      "--state_table"      = var.state_table
       # Driver uploaded by CI (scripts/package.sh); user jars first so it wins over any bundled one
       "--extra-jars"      = "s3://${var.scripts_bucket}/glue/jars/postgresql.jar"
       "--user-jars-first" = "true"
@@ -47,7 +48,7 @@ resource "aws_glue_job" "job" {
   glue_version      = "6.0"
   worker_type       = "G.1X"
   number_of_workers = 2
-  max_retries       = 2
+  max_retries       = 0 # retried by Step Functions: a .sync task only follows the first Glue run
   timeout           = 60
 
   command {

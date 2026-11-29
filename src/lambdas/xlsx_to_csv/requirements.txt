@@ -1,1 +1,3 @@
-openpyxl
+# Pinned (with their dependencies) so rebuilding an old commit gives the same zip.
+openpyxl==3.1.5
+et-xmlfile==2.0.0
