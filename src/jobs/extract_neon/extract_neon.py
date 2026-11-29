@@ -132,8 +132,9 @@ def main():
     from awsglue.utils import getResolvedOptions
     from pyspark.context import SparkContext
 
-    args = getResolvedOptions(sys.argv, ["JOB_NAME", "JOB_RUN_ID", "neon_connection", "lakehouse_bucket", "schema",
-                                         "state_table"])
+    # JOB_RUN_ID is reserved: getResolvedOptions always parses and returns it, and asking for it again
+    # registers --JOB_RUN_ID twice (ArgumentError: conflicting option string)
+    args = getResolvedOptions(sys.argv, ["JOB_NAME", "neon_connection", "lakehouse_bucket", "schema", "state_table"])
     # Step Functions sends both (it owns the retries, so it knows max_retries); manual runs send neither
     run = getResolvedOptions(sys.argv, ["run_id", "max_retries"]) if "--run_id" in sys.argv else None
     glue_context = GlueContext(SparkContext.getOrCreate())
