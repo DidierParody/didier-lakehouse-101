@@ -6,7 +6,12 @@ The JDBC URL and the secret with username/password come from the Glue connection
 so no credential is ever passed as a job argument. A rerun on the same day overwrites
 that day's folder, so retries are safe.
 
-Job arguments: --neon_connection  --lakehouse_bucket  --schema
+Idempotent per pipeline run: with --run_id (the Step Functions execution name) the job records
+its TASK_RUN item RUN#<run_id> / TASK#GLUE#EXTRACT_NEON in --state_table, and a run whose
+extract already SUCCEEDED is skipped instead of extracted again. Without --run_id (a manual
+run) it just extracts.
+
+Job arguments: --neon_connection  --lakehouse_bucket  --schema  --state_table  [--run_id  --max_retries]
 """
 import json
 import sys
@@ -64,6 +69,62 @@ def extract(spark, opts, schema, landing_root, day):
     return tables
 
 
+TASK_SK = "TASK#GLUE#EXTRACT_NEON"
+
+
+def _now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def claim(table, run_id, job_run_id, max_retries):
+    """Marks this run's extract RUNNING and counts the attempt. False if it already SUCCEEDED."""
+    try:
+        table.update_item(
+            Key={"PK": f"RUN#{run_id}", "SK": TASK_SK},
+            UpdateExpression=(
+                "SET entity_type = :type, task_name = :task, #service = :service, #status = :running, "
+                "started_at = :now, glue_job_run_id = :job_run_id, max_retries = :max_retries, "
+                "attempt_count = if_not_exists(attempt_count, :zero) + :one, "
+                "retry_count = if_not_exists(retry_count, :minus_one) + :one "
+                "REMOVE finished_at, error_type, error_message, log_group"),
+            ConditionExpression="attribute_not_exists(PK) OR #status <> :succeeded",
+            ExpressionAttributeNames={"#status": "status", "#service": "service"},
+            ExpressionAttributeValues={
+                ":type": "TASK_RUN", ":task": "extract_neon", ":service": "AWS_GLUE", ":running": "RUNNING",
+                ":succeeded": "SUCCEEDED", ":now": _now(), ":job_run_id": job_run_id, ":max_retries": max_retries,
+                ":zero": 0, ":one": 1, ":minus_one": -1,
+            },
+        )
+        return True
+    except table.meta.client.exceptions.ConditionalCheckFailedException:
+        return False
+
+
+def finish(table, run_id, error=None):
+    expr = "SET #status = :status, finished_at = :now"
+    values = {":status": "FAILED" if error else "SUCCEEDED", ":now": _now()}
+    if error:
+        expr += ", error_type = :error_type, error_message = :error_message, log_group = :log_group"
+        values.update({":error_type": type(error).__name__, ":error_message": str(error)[:1000],
+                       ":log_group": "/aws-glue/jobs/error"})
+    table.update_item(Key={"PK": f"RUN#{run_id}", "SK": TASK_SK}, UpdateExpression=expr,
+                      ExpressionAttributeNames={"#status": "status"}, ExpressionAttributeValues=values)
+
+
+def run_once(table, run_id, job_run_id, max_retries, work):
+    """Runs work() unless this pipeline run's extract already SUCCEEDED. Returns whether it ran."""
+    if not claim(table, run_id, job_run_id, max_retries):
+        print(f"extract for RUN#{run_id} already SUCCEEDED; skipping")
+        return False
+    try:
+        work()
+    except Exception as e:
+        finish(table, run_id, e)
+        raise
+    finish(table, run_id)
+    return True
+
+
 def main():
     import boto3
     from awsglue.context import GlueContext
@@ -71,7 +132,10 @@ def main():
     from awsglue.utils import getResolvedOptions
     from pyspark.context import SparkContext
 
-    args = getResolvedOptions(sys.argv, ["JOB_NAME", "neon_connection", "lakehouse_bucket", "schema"])
+    args = getResolvedOptions(sys.argv, ["JOB_NAME", "JOB_RUN_ID", "neon_connection", "lakehouse_bucket", "schema",
+                                         "state_table"])
+    # Step Functions sends both (it owns the retries, so it knows max_retries); manual runs send neither
+    run = getResolvedOptions(sys.argv, ["run_id", "max_retries"]) if "--run_id" in sys.argv else None
     glue_context = GlueContext(SparkContext.getOrCreate())
     job = Job(glue_context)
     job.init(args["JOB_NAME"], args)
@@ -81,8 +145,16 @@ def main():
     secret = json.loads(boto3.client("secretsmanager").get_secret_value(SecretId=secret_id)["SecretString"])
 
     day = datetime.now(timezone.utc).date().isoformat()
-    extract(glue_context.spark_session, jdbc_options(connection, secret), args["schema"],
-            f"s3://{args['lakehouse_bucket']}/landing/neon", day)
+
+    def work():
+        extract(glue_context.spark_session, jdbc_options(connection, secret), args["schema"],
+                f"s3://{args['lakehouse_bucket']}/landing/neon", day)
+
+    if run:
+        table = boto3.resource("dynamodb").Table(args["state_table"])
+        run_once(table, run["run_id"], args["JOB_RUN_ID"], int(run["max_retries"]), work)
+    else:
+        work()
     job.commit()
 
 

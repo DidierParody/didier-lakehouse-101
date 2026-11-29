@@ -34,6 +34,7 @@ resource "aws_lambda_function" "ingest_drive" {
     variables = {
       BUCKET            = module.s3.bucket_names.lakehouse
       GCP_SECRET_ID     = aws_secretsmanager_secret.gcp_service_account.name
+      STATE_TABLE       = aws_dynamodb_table.pipeline_state.name
       CATALOG_FOLDER_ID = local.drive_folders.catalogos
       LOTES_FOLDER_ID   = local.drive_folders.lotes
       LOTES             = "lote_01" # comma-separated; add lote_02,lote_03 later

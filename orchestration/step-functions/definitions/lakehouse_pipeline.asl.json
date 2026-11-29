@@ -1,0 +1,397 @@
+{
+  "Comment": "Ingest: Drive Lambda + Neon Glue job in parallel. Every run and task is recorded in the pipeline state table (PIPELINE_RUN / TASK_RUN items).",
+  "QueryLanguage": "JSONata",
+  "StartAt": "RecordRunStarted",
+  "States": {
+    "RecordRunStarted": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:putItem",
+      "Arguments": {
+        "TableName": "${state_table}",
+        "Item": {
+          "PK": {
+            "S": "{% 'RUN#' & $states.context.Execution.Name %}"
+          },
+          "SK": {
+            "S": "META"
+          },
+          "entity_type": {
+            "S": "PIPELINE_RUN"
+          },
+          "pipeline_name": {
+            "S": "retail_lakehouse"
+          },
+          "execution_arn": {
+            "S": "{% $states.context.Execution.Id %}"
+          },
+          "status": {
+            "S": "RUNNING"
+          },
+          "environment": {
+            "S": "${environment}"
+          },
+          "started_at": {
+            "S": "{% $states.context.Execution.StartTime %}"
+          },
+          "finished_at": {
+            "NULL": true
+          },
+          "GSI1PK": {
+            "S": "PIPELINE#retail_lakehouse"
+          },
+          "GSI1SK": {
+            "S": "{% $states.context.Execution.StartTime & '#RUN#' & $states.context.Execution.Name %}"
+          }
+        }
+      },
+      "Next": "Ingest"
+    },
+    "Ingest": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "RecordIngestDriveStarted",
+          "States": {
+            "RecordIngestDriveStarted": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::dynamodb:putItem",
+              "Arguments": {
+                "TableName": "${state_table}",
+                "Item": {
+                  "PK": {
+                    "S": "{% 'RUN#' & $states.context.Execution.Name %}"
+                  },
+                  "SK": {
+                    "S": "TASK#LAMBDA#INGEST_DRIVE"
+                  },
+                  "entity_type": {
+                    "S": "TASK_RUN"
+                  },
+                  "task_name": {
+                    "S": "ingest_drive"
+                  },
+                  "service": {
+                    "S": "AWS_LAMBDA"
+                  },
+                  "status": {
+                    "S": "RUNNING"
+                  },
+                  "max_retries": {
+                    "N": "2"
+                  },
+                  "started_at": {
+                    "S": "{% $now() %}"
+                  },
+                  "finished_at": {
+                    "NULL": true
+                  }
+                }
+              },
+              "Next": "IngestDrive"
+            },
+            "IngestDrive": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::lambda:invoke",
+              "Arguments": {
+                "FunctionName": "${ingest_drive_arn}",
+                "Payload": {
+                  "run_id": "{% $states.context.Execution.Name %}"
+                }
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException"
+                  ],
+                  "IntervalSeconds": 5,
+                  "MaxAttempts": 2,
+                  "BackoffRate": 2
+                }
+              ],
+              "Output": {
+                "request_id": "{% $states.result.SdkResponseMetadata.RequestId %}",
+                "records_processed": "{% $states.result.Payload.copied %}",
+                "retry_count": "{% $exists($states.context.State.RetryCount) ? $states.context.State.RetryCount : 0 %}"
+              },
+              "Catch": [
+                {
+                  "ErrorEquals": [
+                    "States.ALL"
+                  ],
+                  "Next": "RecordIngestDriveFailed",
+                  "Assign": {
+                    "drive_error": "{% $states.errorOutput %}",
+                    "drive_retries": "{% $exists($states.context.State.RetryCount) ? $states.context.State.RetryCount : 0 %}"
+                  }
+                }
+              ],
+              "Next": "RecordIngestDriveSucceeded"
+            },
+            "RecordIngestDriveSucceeded": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::dynamodb:updateItem",
+              "Arguments": {
+                "TableName": "${state_table}",
+                "Key": {
+                  "PK": {
+                    "S": "{% 'RUN#' & $states.context.Execution.Name %}"
+                  },
+                  "SK": {
+                    "S": "TASK#LAMBDA#INGEST_DRIVE"
+                  }
+                },
+                "UpdateExpression": "SET #status = :status, finished_at = :now, retry_count = :retries, attempt_count = :attempts, lambda_request_id = :request_id, records_processed = :records",
+                "ExpressionAttributeNames": {
+                  "#status": "status"
+                },
+                "ExpressionAttributeValues": {
+                  ":status": {
+                    "S": "SUCCEEDED"
+                  },
+                  ":now": {
+                    "S": "{% $now() %}"
+                  },
+                  ":retries": {
+                    "N": "{% $string($states.input.retry_count) %}"
+                  },
+                  ":attempts": {
+                    "N": "{% $string($states.input.retry_count + 1) %}"
+                  },
+                  ":request_id": {
+                    "S": "{% $states.input.request_id %}"
+                  },
+                  ":records": {
+                    "N": "{% $string($states.input.records_processed) %}"
+                  }
+                }
+              },
+              "End": true
+            },
+            "RecordIngestDriveFailed": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::dynamodb:updateItem",
+              "Arguments": {
+                "TableName": "${state_table}",
+                "Key": {
+                  "PK": {
+                    "S": "{% 'RUN#' & $states.context.Execution.Name %}"
+                  },
+                  "SK": {
+                    "S": "TASK#LAMBDA#INGEST_DRIVE"
+                  }
+                },
+                "UpdateExpression": "SET #status = :status, finished_at = :now, error_type = :error_type, error_message = :error_message, log_group = :log_group, retry_count = :retries, attempt_count = :attempts",
+                "ExpressionAttributeNames": {
+                  "#status": "status"
+                },
+                "ExpressionAttributeValues": {
+                  ":status": {
+                    "S": "{% $drive_error.Error = 'States.Timeout' ? 'TIMED_OUT' : 'FAILED' %}"
+                  },
+                  ":now": {
+                    "S": "{% $now() %}"
+                  },
+                  ":error_type": {
+                    "S": "{% $drive_error.Error %}"
+                  },
+                  ":error_message": {
+                    "S": "{% $drive_error.Cause ? $substring($drive_error.Cause, 0, 1000) : $drive_error.Error %}"
+                  },
+                  ":log_group": {
+                    "S": "/aws/lambda/ingest_drive_${environment}"
+                  },
+                  ":retries": {
+                    "N": "{% $string($drive_retries) %}"
+                  },
+                  ":attempts": {
+                    "N": "{% $string($drive_retries + 1) %}"
+                  }
+                }
+              },
+              "Next": "IngestDriveFailed"
+            },
+            "IngestDriveFailed": {
+              "Type": "Fail",
+              "Error": "{% $drive_error.Error %}",
+              "Cause": "{% $drive_error.Cause ? $drive_error.Cause : '' %}"
+            }
+          }
+        },
+        {
+          "StartAt": "ExtractNeon",
+          "States": {
+            "ExtractNeon": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::glue:startJobRun.sync",
+              "Arguments": {
+                "JobName": "extract_neon_${environment}",
+                "Arguments": {
+                  "--run_id": "{% $states.context.Execution.Name %}",
+                  "--max_retries": "2"
+                }
+              },
+              "Retry": [
+                {
+                  "ErrorEquals": [
+                    "States.TaskFailed"
+                  ],
+                  "IntervalSeconds": 60,
+                  "MaxAttempts": 2,
+                  "BackoffRate": 2
+                }
+              ],
+              "End": true,
+              "Catch": [
+                {
+                  "ErrorEquals": [
+                    "States.ALL"
+                  ],
+                  "Next": "RecordExtractNeonFailed",
+                  "Assign": {
+                    "neon_error": "{% $states.errorOutput %}"
+                  }
+                }
+              ]
+            },
+            "RecordExtractNeonFailed": {
+              "Type": "Task",
+              "Resource": "arn:aws:states:::dynamodb:updateItem",
+              "Arguments": {
+                "TableName": "${state_table}",
+                "Key": {
+                  "PK": {
+                    "S": "{% 'RUN#' & $states.context.Execution.Name %}"
+                  },
+                  "SK": {
+                    "S": "TASK#GLUE#EXTRACT_NEON"
+                  }
+                },
+                "UpdateExpression": "SET entity_type = :type, task_name = :task, #service = :service, #status = :status, max_retries = :max, finished_at = if_not_exists(finished_at, :now), error_type = if_not_exists(error_type, :error_type), error_message = if_not_exists(error_message, :error_message), log_group = if_not_exists(log_group, :log_group)",
+                "ExpressionAttributeNames": {
+                  "#status": "status",
+                  "#service": "service"
+                },
+                "ExpressionAttributeValues": {
+                  ":type": {
+                    "S": "TASK_RUN"
+                  },
+                  ":task": {
+                    "S": "extract_neon"
+                  },
+                  ":service": {
+                    "S": "AWS_GLUE"
+                  },
+                  ":status": {
+                    "S": "{% $neon_error.Error = 'States.Timeout' ? 'TIMED_OUT' : 'FAILED' %}"
+                  },
+                  ":max": {
+                    "N": "2"
+                  },
+                  ":now": {
+                    "S": "{% $now() %}"
+                  },
+                  ":error_type": {
+                    "S": "{% $neon_error.Error %}"
+                  },
+                  ":error_message": {
+                    "S": "{% $neon_error.Cause ? $substring($neon_error.Cause, 0, 1000) : $neon_error.Error %}"
+                  },
+                  ":log_group": {
+                    "S": "/aws-glue/jobs/error"
+                  }
+                }
+              },
+              "Next": "ExtractNeonFailed"
+            },
+            "ExtractNeonFailed": {
+              "Type": "Fail",
+              "Error": "{% $neon_error.Error %}",
+              "Cause": "{% $neon_error.Cause ? $neon_error.Cause : '' %}"
+            }
+          }
+        }
+      ],
+      "Next": "RecordRunSucceeded",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "RecordRunFailed",
+          "Assign": {
+            "run_error": "{% $states.errorOutput %}"
+          }
+        }
+      ]
+    },
+    "RecordRunSucceeded": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${state_table}",
+        "Key": {
+          "PK": {
+            "S": "{% 'RUN#' & $states.context.Execution.Name %}"
+          },
+          "SK": {
+            "S": "META"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, finished_at = :now",
+        "ExpressionAttributeNames": {
+          "#status": "status"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "SUCCEEDED"
+          },
+          ":now": {
+            "S": "{% $now() %}"
+          }
+        }
+      },
+      "End": true
+    },
+    "RecordRunFailed": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::dynamodb:updateItem",
+      "Arguments": {
+        "TableName": "${state_table}",
+        "Key": {
+          "PK": {
+            "S": "{% 'RUN#' & $states.context.Execution.Name %}"
+          },
+          "SK": {
+            "S": "META"
+          }
+        },
+        "UpdateExpression": "SET #status = :status, finished_at = :now, error_type = :error_type, error_message = :error_message",
+        "ExpressionAttributeNames": {
+          "#status": "status"
+        },
+        "ExpressionAttributeValues": {
+          ":status": {
+            "S": "{% $run_error.Error = 'States.Timeout' ? 'TIMED_OUT' : 'FAILED' %}"
+          },
+          ":now": {
+            "S": "{% $now() %}"
+          },
+          ":error_type": {
+            "S": "{% $run_error.Error %}"
+          },
+          ":error_message": {
+            "S": "{% $run_error.Cause ? $substring($run_error.Cause, 0, 1000) : $run_error.Error %}"
+          }
+        }
+      },
+      "Next": "PipelineFailed"
+    },
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "{% $run_error.Error %}",
+      "Cause": "{% $run_error.Cause ? $run_error.Cause : '' %}"
+    }
+  }
+}

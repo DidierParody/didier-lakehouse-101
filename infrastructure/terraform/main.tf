@@ -97,6 +97,18 @@ module "glue" {
   scripts_bucket   = module.s3.bucket_names.scripts
   lakehouse_bucket = module.s3.bucket_names.lakehouse
   neon_connection  = aws_glue_connection.neon.name
+  state_table      = aws_dynamodb_table.pipeline_state.name
+  tags             = local.tags
+}
+
+module "step_functions" {
+  source = "./modules/step_functions"
+
+  environment      = var.environment
+  glue_job_arns    = values(module.glue.job_arns)
+  ingest_drive_arn = aws_lambda_function.ingest_drive.arn
+  state_table_arn  = aws_dynamodb_table.pipeline_state.arn
+  state_table_name = aws_dynamodb_table.pipeline_state.name
   tags             = local.tags
 }
 
