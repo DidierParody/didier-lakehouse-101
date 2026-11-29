@@ -2,10 +2,9 @@ locals {
   layers = ["landing", "bronze", "silver", "gold"]
   jobs   = ["extract_neon", "to_bronze", "to_silver", "to_gold", "load_serving"]
 
-  # Glue connections each job needs
-  job_connections = { extract_neon = [var.neon_connection] }
-
-  # Extra arguments per job, on top of the shared ones
+  # Extra arguments per job, on top of the shared ones.
+  # extract_neon reads the neon connection by API instead of attaching it: an attached JDBC
+  # connection must sit in a VPC, and reaching Neon from a VPC needs a NAT gateway (~32 USD/month).
   job_arguments = {
     extract_neon = {
       "--neon_connection"  = var.neon_connection
@@ -50,7 +49,6 @@ resource "aws_glue_job" "job" {
   number_of_workers = 2
   max_retries       = 2
   timeout           = 60
-  connections       = lookup(local.job_connections, each.key, null)
 
   command {
     script_location = "s3://${var.scripts_bucket}/glue/jobs/${each.key}.py"
