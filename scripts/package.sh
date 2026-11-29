@@ -53,10 +53,13 @@ curl -fsSL -o "$DIST/glue/jars/postgresql.jar" \
 echo "$PGJDBC_SHA256  $DIST/glue/jars/postgresql.jar" | sha256sum -c --quiet -
 echo "glue jar:   glue/jars/postgresql.jar ($PGJDBC_VERSION)"
 
-mkdir -p "$BUILD/glue-shared"
-cp -r "$SRC/shared" "$BUILD/glue-shared/shared"
-zip_dir "$DIST/glue/shared.zip" "$BUILD/glue-shared"
-echo "glue lib:   glue/shared.zip"
+# src/shared holds no files yet, and git doesn't keep empty folders, so it may be missing
+if [[ -d "$SRC/shared" ]]; then
+  mkdir -p "$BUILD/glue-shared"
+  cp -r "$SRC/shared" "$BUILD/glue-shared/shared"
+  zip_dir "$DIST/glue/shared.zip" "$BUILD/glue-shared"
+  echo "glue lib:   glue/shared.zip"
+fi
 
 # --- Lambdas ---
 for dir in "$SRC"/lambdas/*/; do
@@ -64,7 +67,7 @@ for dir in "$SRC"/lambdas/*/; do
   pkg="$BUILD/lambda-$name"
   mkdir -p "$pkg"
   cp -r "$dir". "$pkg/"
-  cp -r "$SRC/shared" "$pkg/shared"
+  if [[ -d "$SRC/shared" ]]; then cp -r "$SRC/shared" "$pkg/shared"; fi
   if [[ -f "$dir/requirements.txt" ]]; then
     # Linux wheels: Lambda runs on Amazon Linux whatever OS builds the package
     "$PY" -m pip install --quiet --disable-pip-version-check --no-warn-conflicts -r "$dir/requirements.txt" --target "$pkg" \
