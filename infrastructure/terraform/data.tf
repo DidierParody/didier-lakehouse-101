@@ -50,6 +50,29 @@ data "aws_iam_policy_document" "glue_secrets_access" {
   }
 }
 
+data "aws_region" "current" {}
+
+# extract_neon: read the neon Glue connection and the secret it points to
+data "aws_iam_policy_document" "glue_neon_connection" {
+  statement {
+    sid     = "GetNeonConnection"
+    effect  = "Allow"
+    actions = ["glue:GetConnection"]
+    # Glue checks GetConnection against the catalog as well as the connection
+    resources = [
+      "arn:aws:glue:${data.aws_region.current.region}:${aws_glue_connection.neon.catalog_id}:catalog",
+      aws_glue_connection.neon.arn,
+    ]
+  }
+
+  statement {
+    sid       = "ReadNeonSecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.neon_db.arn]
+  }
+}
+
 # Trust policy: only the AWS Lambda service can assume the role
 data "aws_iam_policy_document" "lambda_assume_role" {
   statement {
@@ -69,5 +92,14 @@ data "aws_iam_policy_document" "lambda_secrets_access" {
     effect    = "Allow"
     actions   = ["secretsmanager:GetSecretValue", "secretsmanager:DescribeSecret"]
     resources = [aws_secretsmanager_secret.neon_db.arn, aws_secretsmanager_secret.gcp_service_account.arn]
+  }
+}
+
+# Lambda S3 access: ingest_drive writes to landing/, xlsx_to_csv reads and writes there
+data "aws_iam_policy_document" "lambda_s3_access" {
+  statement {
+    effect    = "Allow"
+    actions   = ["s3:GetObject", "s3:PutObject"]
+    resources = ["${local.bucket_arns.lakehouse}/landing/*"]
   }
 }

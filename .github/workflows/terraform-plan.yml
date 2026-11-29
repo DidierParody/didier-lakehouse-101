@@ -35,6 +35,17 @@ jobs:
       - run: terraform fmt -check -recursive
       - run: terraform init -input=false -backend-config=environments/$ENV/backend.hcl
       - run: terraform validate
+      # Fail the PR early if a job or lambda doesn't package
+      - name: Package Glue jobs and Lambdas
+        working-directory: .
+        run: bash scripts/package.sh
+      # PRs get no environment secrets, so read the Neon secret Terraform already stored. Masked: public logs
+      - name: Neon JDBC URL from Secrets Manager
+        run: |
+          url=$(aws secretsmanager get-secret-value --secret-id "didier-lakehouse/$ENV/neon-db" --query SecretString --output text \
+            | jq -r '"jdbc:postgresql://\(.host):\(.port)/\(.dbname)?sslmode=require"')
+          echo "::add-mask::$url"
+          echo "TF_VAR_neon_jdbc_url=$url" >> "$GITHUB_ENV"
       # -lock=false: plan never writes state, and a cancelled run must not leave a stale lock that blocks apply
       - run: terraform plan -input=false -no-color -lock=false -var-file=environments/$ENV/terraform.tfvars -out=tfplan
 

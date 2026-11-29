@@ -1,6 +1,21 @@
 locals {
   layers = ["landing", "bronze", "silver", "gold"]
-  jobs   = ["to_bronze", "to_silver", "to_gold", "load_serving"]
+  jobs   = ["extract_neon", "to_bronze", "to_silver", "to_gold", "load_serving"]
+
+  # Glue connections each job needs
+  job_connections = { extract_neon = [var.neon_connection] }
+
+  # Extra arguments per job, on top of the shared ones
+  job_arguments = {
+    extract_neon = {
+      "--neon_connection"  = var.neon_connection
+      "--lakehouse_bucket" = var.lakehouse_bucket
+      "--schema"           = "retail"
+      # Driver uploaded by CI (scripts/package.sh); user jars first so it wins over any bundled one
+      "--extra-jars"      = "s3://${var.scripts_bucket}/glue/jars/postgresql.jar"
+      "--user-jars-first" = "true"
+    }
+  }
 }
 
 # Catalog database and crawler names are account-wide, hence the environment suffix
@@ -35,6 +50,7 @@ resource "aws_glue_job" "job" {
   number_of_workers = 2
   max_retries       = 2
   timeout           = 60
+  connections       = lookup(local.job_connections, each.key, null)
 
   command {
     script_location = "s3://${var.scripts_bucket}/glue/jobs/${each.key}.py"
@@ -45,12 +61,12 @@ resource "aws_glue_job" "job" {
     max_concurrent_runs = 1
   }
 
-  default_arguments = {
+  default_arguments = merge({
     "--enable-metrics"                   = "true"
     "--enable-observability-metrics"     = "true"
     "--enable-continuous-cloudwatch-log" = "true"
     "--enable-job-insights"              = "true"
-  }
+  }, lookup(local.job_arguments, each.key, {}))
 
   tags = var.tags
 }
