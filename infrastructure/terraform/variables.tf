@@ -22,3 +22,30 @@ variable "neon_db_credentials" {
     error_message = "neon_db_credentials must be valid JSON (is the NEON_DB_CREDENTIALS secret set?)."
   }
 }
+
+# Built by CI from the Neon credentials (not in tfvars: the repo is public).
+# Sensitive so the host stays out of plan output and the PR plan comment.
+variable "neon_jdbc_url" {
+  description = "jdbc:postgresql://<host>:<port>/<dbname>?sslmode=require"
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^jdbc:postgresql://[^:/]+:[0-9]+/[^?/]+\\?sslmode=require$", var.neon_jdbc_url))
+    error_message = "neon_jdbc_url must be jdbc:postgresql://<host>:<port>/<dbname>?sslmode=require (does the Neon secret have host, port and dbname?)."
+  }
+}
+
+# Set only in CI apply, from the GitHub environment secret GCP_SERVICE_ACCOUNT_KEY (key file JSON).
+variable "gcp_service_account_key" {
+  description = "Google Cloud service account key file (JSON)"
+  type        = string
+  default     = null # PR plans run without it
+  sensitive   = true
+  ephemeral   = true
+
+  validation {
+    condition     = var.gcp_service_account_key == null || try(jsondecode(var.gcp_service_account_key).type == "service_account", false)
+    error_message = "gcp_service_account_key must be a service account key JSON (is the GCP_SERVICE_ACCOUNT_KEY secret set?)."
+  }
+}

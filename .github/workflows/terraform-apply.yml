@@ -38,6 +38,26 @@ jobs:
           terraform_wrapper: false
 
       - run: terraform init -input=false -backend-config=environments/$ENV/backend.hcl
+      # Lambda zips must exist before apply (aws_lambda_function reads them from dist/)
+      - name: Package Glue jobs and Lambdas
+        working-directory: .
+        run: bash scripts/package.sh
+
+      # Masked: the repo is public, so are its logs
+      - name: Neon JDBC URL from the GitHub secret
+        env:
+          NEON: ${{ secrets.NEON_DB_CREDENTIALS }}
+        run: |
+          url=$(jq -r '"jdbc:postgresql://\(.host):\(.port)/\(.dbname)?sslmode=require"' <<< "$NEON")
+          echo "::add-mask::$url"
+          echo "TF_VAR_neon_jdbc_url=$url" >> "$GITHUB_ENV"
+
       - run: terraform apply -input=false -auto-approve -var-file=environments/$ENV/terraform.tfvars
         env:
-          TF_VAR_neon_db_credentials: ${{ secrets.NEON_DB_CREDENTIALS }} # GitHub environment secret
+          TF_VAR_neon_db_credentials: ${{ secrets.NEON_DB_CREDENTIALS }} # GitHub environment secrets
+          TF_VAR_gcp_service_account_key: ${{ secrets.GCP_SERVICE_ACCOUNT_KEY }}
+
+
+      # Glue reads its scripts from S3; Lambda zips are uploaded by terraform apply itself
+      - name: Upload Glue scripts
+        run: aws s3 sync ../../dist/glue/ "s3://$(terraform output -raw scripts_bucket)/glue/"

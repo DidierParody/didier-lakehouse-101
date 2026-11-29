@@ -1,6 +1,20 @@
 locals {
   layers = ["landing", "bronze", "silver", "gold"]
-  jobs   = ["to_bronze", "to_silver", "to_gold", "load_serving"]
+  jobs   = ["extract_neon", "to_bronze", "to_silver", "to_gold", "load_serving"]
+
+  # Extra arguments per job, on top of the shared ones.
+  # extract_neon reads the neon connection by API instead of attaching it: an attached JDBC
+  # connection must sit in a VPC, and reaching Neon from a VPC needs a NAT gateway (~32 USD/month).
+  job_arguments = {
+    extract_neon = {
+      "--neon_connection"  = var.neon_connection
+      "--lakehouse_bucket" = var.lakehouse_bucket
+      "--schema"           = "retail"
+      # Driver uploaded by CI (scripts/package.sh); user jars first so it wins over any bundled one
+      "--extra-jars"      = "s3://${var.scripts_bucket}/glue/jars/postgresql.jar"
+      "--user-jars-first" = "true"
+    }
+  }
 }
 
 # Catalog database and crawler names are account-wide, hence the environment suffix
@@ -45,12 +59,12 @@ resource "aws_glue_job" "job" {
     max_concurrent_runs = 1
   }
 
-  default_arguments = {
+  default_arguments = merge({
     "--enable-metrics"                   = "true"
     "--enable-observability-metrics"     = "true"
     "--enable-continuous-cloudwatch-log" = "true"
     "--enable-job-insights"              = "true"
-  }
+  }, lookup(local.job_arguments, each.key, {}))
 
   tags = var.tags
 }

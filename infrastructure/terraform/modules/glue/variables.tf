@@ -18,6 +18,11 @@ variable "lakehouse_bucket" {
   type        = string
 }
 
+variable "neon_connection" {
+  description = "Glue JDBC connection name for the extract_neon job"
+  type        = string
+}
+
 variable "tags" {
   description = "Tags applied to every resource"
   type        = map(string)
