@@ -8,6 +8,17 @@ resource "aws_s3_bucket" "lakehouse" {
   tags   = var.tags
 }
 
+# Pin "private" in code so it can't drift from the AWS default
+resource "aws_s3_bucket_public_access_block" "this" {
+  for_each = { scripts = aws_s3_bucket.scripts.id, lakehouse = aws_s3_bucket.lakehouse.id }
+
+  bucket                  = each.value
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
 resource "aws_s3_bucket_versioning" "scripts" {
   bucket = aws_s3_bucket.scripts.id
   versioning_configuration {
