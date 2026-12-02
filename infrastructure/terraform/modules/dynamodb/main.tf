@@ -4,7 +4,7 @@
 #   SOURCE#GOOGLE_DRIVE    STATE#RETAIL_FILES    SOURCE_STATE  (ingest_drive's Drive changes cursor)
 # status: PENDING | RUNNING | SUCCEEDED | FAILED | TIMED_OUT | ABORTED | SKIPPED
 resource "aws_dynamodb_table" "pipeline_state" {
-  name         = "lakehouse-pipeline-state-${var.environment}"
+  name         = "${var.name_prefix}-pipeline-state-table"
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "PK"
   range_key    = "SK"
@@ -44,31 +44,5 @@ resource "aws_dynamodb_table" "pipeline_state" {
     }
   }
 
-  tags = local.tags
-}
-
-# ingest_drive reads/writes its cursor; extract_neon records its TASK_RUN (one policy, same table)
-data "aws_iam_policy_document" "pipeline_state_access" {
-  statement {
-    effect    = "Allow"
-    actions   = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
-    resources = [aws_dynamodb_table.pipeline_state.arn]
-  }
-}
-
-resource "aws_iam_policy" "pipeline_state_access" {
-  name   = "pipeline-state-access-${var.environment}"
-  policy = data.aws_iam_policy_document.pipeline_state_access.json
-
-  tags = local.tags
-}
-
-resource "aws_iam_role_policy_attachment" "lambda_pipeline_state" {
-  role       = aws_iam_role.lambda_role.name
-  policy_arn = aws_iam_policy.pipeline_state_access.arn
-}
-
-resource "aws_iam_role_policy_attachment" "glue_pipeline_state" {
-  role       = aws_iam_role.glue_role.name
-  policy_arn = aws_iam_policy.pipeline_state_access.arn
+  tags = var.tags
 }

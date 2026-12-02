@@ -31,7 +31,7 @@ It pulls two sources into an S3 lakehouse (`landing → bronze → silver → go
 | `src/lambdas/xlsx_to_csv` | Runs on an S3 trigger for `landing/**.xlsx` and writes one CSV per sheet. |
 | `src/jobs/extract_neon` | Glue (Spark) job that copies a Postgres schema to Parquet. It's idempotent for each pipeline run: an extract that already succeeded is skipped. |
 | `orchestration/step-functions` | ASL definition of the pipeline. Every run and task is written to the state table. |
-| DynamoDB `lakehouse-pipeline-state-<env>` | Single table holding `PIPELINE_RUN`, `TASK_RUN` and `SOURCE_STATE` items, with a GSI to list the runs of a pipeline. |
+| DynamoDB `didier-lakehouse-<env>-pipeline-state-table` | Single table holding `PIPELINE_RUN`, `TASK_RUN` and `SOURCE_STATE` items, with a GSI to list the runs of a pipeline. |
 | Secrets Manager | Neon credentials and the GCP service account key. No credential is passed as a job argument. |
 | AWS Budgets | Alerts when monthly spend for each environment passes 10 USD and 20 USD. |
 
@@ -42,7 +42,10 @@ It pulls two sources into an S3 lakehouse (`landing → bronze → silver → go
 ```
 .github/workflows/      terraform-plan.yml (PRs) and terraform-apply.yml (push)
 infrastructure/terraform/
-  modules/              s3, glue, step_functions
+  main.tf               calls one module per service
+  locals.tf             naming convention, tags, bucket names
+  modules/              s3, secrets, dynamodb, glue, lambda, step_functions, athena, budgets
+                        (each service module owns its IAM role, in iam.tf)
   environments/         dev/ and prod/ backend + tfvars
 orchestration/step-functions/definitions/   lakehouse_pipeline.asl.json
 scripts/package.sh      builds dist/ (Glue scripts, JDBC jar, Lambda zips)
@@ -53,6 +56,25 @@ src/
 tests/unit/             pytest tests (moto for DynamoDB)
 docs/                   architecture, data dictionary, pipeline docs
 ```
+
+## Naming convention
+
+Every resource is named `didier-lakehouse-<env>-<component>-<type>`. dev and prod share one AWS account, so the environment is part of every name.
+
+| Type suffix | Example |
+|---|---|
+| `lambda` | `didier-lakehouse-dev-ingest-drive-lambda` |
+| `job`, `crawler`, `connection` (Glue) | `didier-lakehouse-dev-extract-neon-job`, `didier-lakehouse-dev-landing-crawler`, `didier-lakehouse-dev-neon-connection` |
+| `sfn` | `didier-lakehouse-dev-pipeline-sfn` |
+| `table` | `didier-lakehouse-dev-pipeline-state-table` |
+| `athena-workgroup` | `didier-lakehouse-dev-athena-workgroup` |
+| `role`, `policy` | `didier-lakehouse-dev-glue-role`, `didier-lakehouse-dev-glue-policy` |
+| `budget` | `didier-lakehouse-dev-monthly-budget` |
+| `bucket` | `didier-lakehouse-dev-data-bucket-<account>` |
+
+- S3 buckets add the account ID to stay globally unique: `didier-lakehouse-<env>-scripts-bucket-<account>` and `didier-lakehouse-<env>-data-bucket-<account>`.
+- Glue catalog databases use underscores, because Athena rejects hyphens: `didier_lakehouse_<env>_<layer>`.
+- Secrets use the Secrets Manager path style: `didier-lakehouse/<env>/<name>`.
 
 ## Environments and CI/CD
 
@@ -93,7 +115,7 @@ A local plan also needs `TF_VAR_neon_jdbc_url` (`jdbc:postgresql://<host>:<port>
 
 ## Running the pipeline
 
-Start an execution of the state machine from the Step Functions console or the CLI. The execution name becomes the `run_id`, so if you restart a run with the same name, ingests that already succeeded are skipped. To ingest other Drive batches, invoke `ingest_drive` with `{"lotes": ["lote_02"]}`. The default comes from the Lambda's `LOTES` environment variable.
+Start an execution of `didier-lakehouse-<env>-pipeline-sfn` from the Step Functions console, or with `aws stepfunctions start-execution --state-machine-arn "$(terraform output -raw state_machine_arn)"`. The execution name becomes the `run_id`, so if you restart a run with the same name, ingests that already succeeded are skipped. To ingest other Drive batches, invoke `didier-lakehouse-<env>-ingest-drive-lambda` with `{"lotes": ["lote_02"]}`. The default comes from the Lambda's `LOTES` environment variable.
 
 ## Cost controls
 

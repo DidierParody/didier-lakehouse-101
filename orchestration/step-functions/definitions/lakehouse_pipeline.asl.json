@@ -200,7 +200,7 @@
                     "S": "{% $drive_error.Cause ? $substring($drive_error.Cause, 0, 1000) : $drive_error.Error %}"
                   },
                   ":log_group": {
-                    "S": "/aws/lambda/ingest_drive_${environment}"
+                    "S": "${ingest_drive_log}"
                   },
                   ":retries": {
                     "N": "{% $string($drive_retries) %}"
@@ -226,7 +226,7 @@
               "Type": "Task",
               "Resource": "arn:aws:states:::glue:startJobRun.sync",
               "Arguments": {
-                "JobName": "extract_neon_${environment}",
+                "JobName": "${extract_neon_job}",
                 "Arguments": {
                   "--run_id": "{% $states.context.Execution.Name %}",
                   "--max_retries": "2"
