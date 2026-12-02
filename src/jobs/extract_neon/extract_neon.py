@@ -1,6 +1,6 @@
 """Glue job: copy every table of a Neon schema to the lakehouse landing zone as Parquet.
 
-    s3://<lakehouse_bucket>/landing/neon/<table>/ingest_date=<UTC date>/
+    s3://<data_bucket>/landing/neon/<table>/ingest_date=<UTC date>/
 
 The JDBC URL and the secret with username/password come from the Glue connection,
 so no credential is ever passed as a job argument. A rerun on the same day overwrites
@@ -11,7 +11,7 @@ its TASK_RUN item RUN#<run_id> / TASK#GLUE#EXTRACT_NEON in --state_table, and a 
 extract already SUCCEEDED is skipped instead of extracted again. Without --run_id (a manual
 run) it just extracts.
 
-Job arguments: --neon_connection  --lakehouse_bucket  --schema  --state_table  [--run_id  --max_retries]
+Job arguments: --neon_connection  --data_bucket  --schema  --state_table  [--run_id  --max_retries]
 """
 import json
 import sys
@@ -134,7 +134,7 @@ def main():
 
     # JOB_RUN_ID is reserved: getResolvedOptions always parses and returns it, and asking for it again
     # registers --JOB_RUN_ID twice (ArgumentError: conflicting option string)
-    args = getResolvedOptions(sys.argv, ["JOB_NAME", "neon_connection", "lakehouse_bucket", "schema", "state_table"])
+    args = getResolvedOptions(sys.argv, ["JOB_NAME", "neon_connection", "data_bucket", "schema", "state_table"])
     # Step Functions sends both (it owns the retries, so it knows max_retries); manual runs send neither
     run = getResolvedOptions(sys.argv, ["run_id", "max_retries"]) if "--run_id" in sys.argv else None
     glue_context = GlueContext(SparkContext.getOrCreate())
@@ -149,7 +149,7 @@ def main():
 
     def work():
         extract(glue_context.spark_session, jdbc_options(connection, secret), args["schema"],
-                f"s3://{args['lakehouse_bucket']}/landing/neon", day)
+                f"s3://{args['data_bucket']}/landing/neon", day)
 
     if run:
         table = boto3.resource("dynamodb").Table(args["state_table"])

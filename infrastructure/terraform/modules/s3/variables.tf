@@ -1,6 +1,6 @@
 variable "bucket_names" {
-  description = "Bucket names keyed by role: scripts, lakehouse"
-  type        = object({ scripts = string, lakehouse = string })
+  description = "Bucket names keyed by role: scripts, data"
+  type        = object({ scripts = string, data = string })
 }
 
 variable "bucket_folders" {
